@@ -75,7 +75,7 @@
 
         .btn { background: var(--accent-blue); color: white; border: none; padding: 10px 18px; border-radius: 8px; cursor: pointer; font-weight: 600; transition: opacity 0.2s; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
         .btn:hover { opacity: 0.9; }
-        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        .btn:disabled { opacity: 0.35; cursor: not-allowed; }
         .btn-green { background: var(--accent-green); }
         .btn-red { background: var(--accent-red); }
         .btn-amber { background: var(--accent-amber); color: #000; }
@@ -87,6 +87,9 @@
             background: rgba(15, 23, 42, 0.4); padding: 8px 12px; border-radius: 8px; margin-bottom: 8px; border: 1px solid var(--border-color);
         }
         .saved-meal-card { background: rgba(15, 23, 42, 0.7); border: 1px solid var(--border-color); border-radius: 10px; padding: 12px 15px; margin-bottom: 10px; }
+        .meal-action-btn { background: rgba(255, 255, 255, 0.08); border: 1px solid var(--border-color); color: var(--text-main); border-radius: 6px; padding: 4px 8px; cursor: pointer; font-size: 0.8rem; transition: background 0.2s; }
+        .meal-action-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.18); }
+        .meal-action-btn:disabled { opacity: 0.3; cursor: not-allowed; }
 
         /* People management panel in Step 2 */
         .people-manager-box {
@@ -245,7 +248,7 @@
                 <div class="card">
                     <h3><i class="fa-solid fa-utensils" style="color: var(--accent-amber)"></i> إضافة أو تعديل الوجبة والوصفات</h3>
                     <p style="color: var(--text-muted); font-size: 0.85rem; margin-bottom: 15px;">
-                        قم بإدخال اسم الوجبة ومكوناتها بالكميات المناسبة لك وحدك، وفي الخطوة التالية يمكنك إضافة أي عدد من الأشخاص وتحديد النسبة المئوية لكل شخص.
+                        قم بإدخال اسم الوجبة ومكوناتها بالكميات المناسبة لك وحدك، ويمكنك تبديل ترتيب الوجبات بعد حفظها لتحديد تسلسل التدوير اليومي.
                     </p>
 
                     <div style="background: rgba(15, 23, 42, 0.5); border: 1px solid var(--border-color); padding: 18px; border-radius: 12px; margin-bottom: 20px;">
@@ -273,7 +276,7 @@
                     <h4 style="margin-bottom: 12px; color: var(--accent-blue);">
                         <i class="fa-solid fa-list"></i> الوجبات والوصفات المضافة (<span id="meals-count">0</span>):
                     </h4>
-                    <div id="saved-meals-list" style="max-height: 300px; overflow-y: auto;">
+                    <div id="saved-meals-list" style="max-height: 360px; overflow-y: auto;">
                         <div style="text-align: center; color: var(--text-muted); padding: 15px;">لم يتم إضافة وجبات بعد.</div>
                     </div>
 
@@ -597,7 +600,7 @@
             });
         }
 
-        function sanitizeMeal(m) {
+        function sanitizeMeal(m, fallbackOrder = 0) {
             if (!m || typeof m !== 'object') return null;
             const recipes = Array.isArray(m.recipes) ? m.recipes.map(r => ({
                 name: String(r.name ?? '').slice(0, 100),
@@ -605,7 +608,12 @@
                 unit: VALID_UNITS.includes(r.unit) ? r.unit : 'جرام',
                 unitPrice: num(r.unitPrice)
             })).filter(r => r.name && r.qty > 0) : [];
-            return { id: num(m.id) || Date.now(), name: String(m.name ?? '').slice(0, 100), recipes };
+            return {
+                id: num(m.id) || Date.now(),
+                order: Number.isFinite(Number(m.order)) ? Number(m.order) : fallbackOrder,
+                name: String(m.name ?? '').slice(0, 100),
+                recipes
+            };
         }
 
         async function loadMealsFromDB() {
@@ -616,26 +624,36 @@
                 req.onerror = () => resolve([]);
             });
             const out = [];
-            for (const rec of records) {
+            for (let i = 0; i < records.length; i++) {
+                const rec = records[i];
                 try {
                     if (rec.enc) {
-                        const m = sanitizeMeal(await decryptJSON(rec.enc));
+                        const m = sanitizeMeal(await decryptJSON(rec.enc), i);
                         if (m) out.push(m);
                     } else if (rec.recipes) {
-                        const m = sanitizeMeal(rec);
+                        const m = sanitizeMeal(rec, i);
                         if (m) { out.push(m); await putRecord({ id: m.id, enc: await encryptJSON(m) }); }
                     }
                 } catch (e) { console.warn('skip unreadable meal record'); }
             }
-            mealsData = out.sort((a, b) => a.id - b.id);
+            mealsData = out.sort((a, b) => (a.order - b.order) || (a.id - b.id));
             renderMealsList();
         }
 
         async function saveMealToDB(meal) {
             await initDB();
-            const m = sanitizeMeal(meal);
+            const m = sanitizeMeal(meal, mealsData.length);
             await putRecord({ id: m.id, enc: await encryptJSON(m) });
             await loadMealsFromDB();
+        }
+
+        async function persistMealsOrder() {
+            await initDB();
+            for (let i = 0; i < mealsData.length; i++) {
+                mealsData[i].order = i;
+                await putRecord({ id: mealsData[i].id, enc: await encryptJSON(mealsData[i]) });
+            }
+            renderMealsList();
         }
 
         async function deleteMealFromDB(id) {
@@ -856,8 +874,26 @@
 
             if (recipes.length === 0) { alert('يرجى إضافة وصفة/مكون واحد على الأقل للوجبة!'); return; }
 
-            await saveMealToDB({ id: editingId ? Number(editingId) : Date.now(), name: mealName, recipes });
+            const existingMeal = editingId ? mealsData.find(m => m.id === Number(editingId)) : null;
+            await saveMealToDB({
+                id: editingId ? Number(editingId) : Date.now(),
+                order: existingMeal ? existingMeal.order : mealsData.length,
+                name: mealName,
+                recipes
+            });
             resetMealForm();
+        }
+
+        async function moveMeal(id, direction) {
+            const idx = mealsData.findIndex(m => m.id === id);
+            if (idx === -1) return;
+            const targetIdx = idx + direction;
+            if (targetIdx < 0 || targetIdx >= mealsData.length) return;
+
+            const temp = mealsData[idx];
+            mealsData[idx] = mealsData[targetIdx];
+            mealsData[targetIdx] = temp;
+            await persistMealsOrder();
         }
 
         function editMeal(id) {
@@ -896,12 +932,17 @@
                     return `${escapeHTML(r.qty)} ${escapeHTML(r.unit)} ${escapeHTML(r.name)}${priceInfo}`;
                 }).join(' ، ');
 
+                const isFirst = idx === 0;
+                const isLast = idx === mealsData.length - 1;
+
                 container.insertAdjacentHTML('beforeend', `
                     <div class="saved-meal-card">
-                        <div style="display: flex; justify-content: space-between; align-items: center;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
                             <strong style="color: var(--accent-amber); font-size: 1.05rem;">${idx + 1}. ${escapeHTML(meal.name)}</strong>
-                            <div>
-                                <button onclick="editMeal(${num(meal.id)})" style="background:none; border:none; color: var(--accent-blue); cursor:pointer; margin-left: 8px;" title="تعديل الوجبة"><i class="fa-solid fa-pen-to-square"></i></button>
+                            <div style="display: flex; align-items: center; gap: 5px;">
+                                <button class="meal-action-btn" onclick="moveMeal(${num(meal.id)}, -1)" ${isFirst ? 'disabled' : ''} title="تحريك لأعلى"><i class="fa-solid fa-arrow-up"></i></button>
+                                <button class="meal-action-btn" onclick="moveMeal(${num(meal.id)}, 1)" ${isLast ? 'disabled' : ''} title="تحريك لأسفل"><i class="fa-solid fa-arrow-down"></i></button>
+                                <button onclick="editMeal(${num(meal.id)})" style="background:none; border:none; color: var(--accent-blue); cursor:pointer; margin: 0 4px;" title="تعديل الوجبة"><i class="fa-solid fa-pen-to-square"></i></button>
                                 <button onclick="deleteMeal(${num(meal.id)})" style="background:none; border:none; color: var(--accent-red); cursor:pointer;" title="حذف الوجبة"><i class="fa-solid fa-trash"></i></button>
                             </div>
                         </div>
@@ -1040,7 +1081,6 @@
                 }
                 grandTotalPrice += itemTotalPrice;
 
-                // Build breakdown text if extra people exist
                 let breakdownHTML = '';
                 if (state.extraPeople.length > 0) {
                     const extraParts = state.extraPeople.map(p => {
@@ -1263,7 +1303,7 @@
                 if (!confirm('سيتم استبدال البيانات الحالية بالنسخة الاحتياطية. متابعة؟')) return;
                 state = normalizeState(data.state);
                 await persistState();
-                const meals = (Array.isArray(data.meals) ? data.meals : []).map(sanitizeMeal).filter(Boolean);
+                const meals = (Array.isArray(data.meals) ? data.meals : []).map((m, i) => sanitizeMeal(m, i)).filter(Boolean);
                 await initDB();
                 await new Promise(r => { const tx = db.transaction('meals', 'readwrite'); tx.objectStore('meals').clear(); tx.oncomplete = r; });
                 for (const m of meals) await putRecord({ id: m.id, enc: await encryptJSON(m) });
