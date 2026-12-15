@@ -413,8 +413,11 @@
                 <button class="btn btn-purple" onclick="requestNotificationPermission()" style="width: 100%; margin-bottom: 10px;">
                     <i class="fa-solid fa-bell"></i> تفعيل الإشعارات المستمرة والاهتزاز
                 </button>
-                <button class="btn btn-secondary" onclick="triggerExpenseReminder(true)" style="width: 100%;">
+                <button class="btn btn-secondary" onclick="triggerExpenseReminder(true)" style="width: 100%; margin-bottom: 10px;">
                     <i class="fa-solid fa-volume-high"></i> تجربة التنبيه المستمر والصوت الآن
+                </button>
+                <button class="btn btn-secondary" id="btn-toggle-sound" onclick="toggleReminderSound()" style="width: 100%;">
+                    <i class="fa-solid fa-volume-xmark"></i> <span id="toggle-sound-text">إلغاء صوت الإشعارات</span>
                 </button>
 
                 <hr style="margin: 20px 0; border-color: var(--border-color);">
@@ -449,7 +452,7 @@
         const AUTH_KEY = 'masar_auth';
         const AUTO_LOCK_MS = 5 * 60 * 1000;
 
-        let state = { salary: 0, startDate: '', days: 30, transactions: [], extraPeople: [] };
+        let state = { salary: 0, startDate: '', days: 30, transactions: [], extraPeople: [], soundMuted: false };
         let mealsData = [];
         let db = null;
         let chartInstance = null;
@@ -674,6 +677,7 @@
                 salary: num(s?.salary),
                 startDate: String(s?.startDate ?? ''),
                 days: num(s?.days) || 30,
+                soundMuted: Boolean(s?.soundMuted),
                 transactions: txs.map(t => ({
                     id: num(t.id) || Date.now(),
                     date: String(t.date ?? '').slice(0, 10),
@@ -707,6 +711,7 @@
             document.getElementById('setup-salary').value = state.salary || 0;
             document.getElementById('setup-start-date').value = state.startDate || new Date().toISOString().split('T')[0];
             document.getElementById('setup-days').value = state.days || 30;
+            updateSoundButtonUI();
             renderExtraPeople();
         }
 
@@ -775,7 +780,31 @@
             });
         }
 
-        function playReminderSound() {
+        function updateSoundButtonUI() {
+            const btnText = document.getElementById('toggle-sound-text');
+            const btn = document.getElementById('btn-toggle-sound');
+            if (!btnText || !btn) return;
+            const icon = btn.querySelector('i');
+            if (state.soundMuted) {
+                btnText.textContent = 'تشغيل صوت الإشعارات';
+                if (icon) icon.className = 'fa-solid fa-volume-high';
+            } else {
+                btnText.textContent = 'إلغاء صوت الإشعارات';
+                if (icon) icon.className = 'fa-solid fa-volume-xmark';
+            }
+        }
+
+        async function toggleReminderSound() {
+            state.soundMuted = !state.soundMuted;
+            if (state.soundMuted && 'speechSynthesis' in window) {
+                window.speechSynthesis.cancel();
+            }
+            updateSoundButtonUI();
+            await persistState();
+        }
+
+        function playReminderSound(force = false) {
+            if (state.soundMuted && !force) return;
             try {
                 const ctx = new (window.AudioContext || window.webkitAudioContext)();
                 const now = ctx.currentTime;
@@ -794,7 +823,8 @@
             } catch (e) { console.log("الصوت محجوب:", e); }
         }
 
-        function speakReminder() {
+        function speakReminder(force = false) {
+            if (state.soundMuted && !force) return;
             if ('speechSynthesis' in window) {
                 window.speechSynthesis.cancel();
                 const speech = new SpeechSynthesisUtterance("تذكير، لم تقم بتسجيل مصروفاتك اليوم");
@@ -810,9 +840,9 @@
             const hasExpenseToday = state.transactions.some(t => t.date === todayStr && t.type === 'expense');
             if (hasExpenseToday && !force) return;
 
-            playReminderSound();
+            playReminderSound(force);
             if ("vibrate" in navigator) navigator.vibrate([400, 200, 400, 200, 800]);
-            speakReminder();
+            speakReminder(force);
 
             if ("Notification" in window && Notification.permission === "granted") {
                 const opts = {
